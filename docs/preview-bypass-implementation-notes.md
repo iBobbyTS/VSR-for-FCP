@@ -8,8 +8,8 @@
 
 ## 实际处理路径
 
-- [主滤镜](../Plugin/main.swift)在收集状态时读取矩形和参数 104。全局旁路关闭且 Show frames 勾选时只取当前帧，Metal 原图拷贝，跳过模型。取消时由 [FramePlan](../Plugin/FramePlan.swift) 调度三帧并重排，[Restorer](../Plugin/Restorer.swift) 运行 STTN_AUTO 的三帧变体并回贴中心帧选区。[时间对齐记录](engineering-notes/fxplug-temporal-preview.md)解释了为何删除旧三分栏。此开关也影响导出。
-- 参考模型采用全宽、宽度 3/16 高的条带，单条带缩放至 640×120。超高选区分条处理。当前未实现原版长窗口参考帧和重叠融合。GPU 配置单次预测中位数 96.86 ms，串行约 10.3 次/秒，尚未计入取帧和回贴。仅靠换播放质量无法保证流畅。
+- [主滤镜](../Plugin/main.swift)在收集状态时读取矩形和参数 104。新添加的 Temporal 默认勾选 Show frames，Quality Monitor 默认关闭以显示诊断文字。全局旁路关闭且 Show frames 勾选时只取当前帧，Metal 原图拷贝，跳过模型。取消时由 [FramePlan](../Plugin/FramePlan.swift) 调度三帧并重排，[Restorer](../Plugin/Restorer.swift) 运行 STTN_AUTO 的三帧变体并回贴中心帧选区。[时间对齐记录](engineering-notes/fxplug-temporal-preview.md)解释了为何删除旧三分栏。此开关也影响导出。
+- 参考模型采用全宽、宽度 3/16 高的条带，单条带缩放至 640×120。超高选区分条处理。当前未实现原版长窗口参考帧和重叠融合。[默认导出](../tools/export_sttn.py)将四个注意力头的特征维分别分成 64、8、8、1 组，点积累加后做一次 softmax。三帧输入只输出中心帧。M4 Max 上打包模型的 4K 单条带中位耗时 49.56 ms，包含纹理打包、预测和回贴，未计入 FCP 取帧、排队和编码。
 - 矩形 OSC 仍沿用 100–103 的 Left、Right、Bottom、Top。角控制两边、边控制单边、框内平移，钳制在画面内。绘制与命中使用同一 CANVAS 点集，写回转 OBJECT。输入和输出分别按整图与分块边界扣留边。独立 Metal 对齐测试的选区为 (80,45,400,45)，框外意外变化 0 像素。未据此推断 FCP 所有缩放、变速和导出情形均已验证。
 
 ## 诊断实验与停止依据

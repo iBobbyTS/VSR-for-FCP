@@ -7,6 +7,11 @@ import Metal
         let folder = URL(fileURLWithPath: CommandLine.arguments[1])
         let model = URL(fileURLWithPath: CommandLine.arguments[2])
         let engine = try Restorer(device: MTLCreateSystemDefaultDevice()!, url: model)
+        let description = engine.model.modelDescription
+        let inputSpec = description.inputDescriptionsByName["frames"]?.multiArrayConstraint
+        let outputSpec = description.outputDescriptionsByName["restored"]?.multiArrayConstraint
+        precondition(inputSpec?.shape == [1,3,3,120,640] && inputSpec?.dataType == .float16)
+        precondition(outputSpec?.shape == [1,3,120,640] && outputSpec?.dataType == .float16)
         let w = 640, h = 360, n = w*h*4
         let bytes = try Data(contentsOf: folder.appendingPathComponent("frames.rgba"))
         let images = (0..<3).map {

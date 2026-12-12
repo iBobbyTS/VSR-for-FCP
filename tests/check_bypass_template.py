@@ -20,4 +20,7 @@ assert [(t.get("object"), t.get("channel"), t.get("name")) for t in publish.find
      (102, "Bottom"), (103, "Top"), (104, "Show frames")]]
 assert effect.find("parameter[@id='10005']").get("value") == "1"
 assert effect.find("parameter[@id='105']") is None
+preview = effect.find("parameter[@id='104']")
+expected = "0" if fx["className"] == "VSRQualityMonitor" else "1"
+assert preview.get("default") == preview.get("value") == expected
 print(template.stem, "published controls and OSC verified")

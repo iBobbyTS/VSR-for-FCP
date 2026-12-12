@@ -74,12 +74,17 @@ final class VSRTemporalEffect: NSObject, FxTileableEffect {
                 parameterMin: 0, parameterMax: 1, sliderMin: 0, sliderMax: 1, delta: 0.001,
                 parameterFlags: FxParameterFlags(kFxParameterFlag_DEFAULT)) else { throw invalid }
         }
+        #if QUALITY_MONITOR
+        let showFramesByDefault = false // Keep the diagnostic label visible.
+        #else
+        let showFramesByDefault = true
+        #endif
         guard api.addPushButton(withName: "Toggle Global Bypass", parameterID: 105,
                     selector: #selector(toggleGlobalBypass), parameterFlags: FxParameterFlags(kFxParameterFlag_DEFAULT)),
               api.addToggleButton(withName: "Refresh", parameterID: 107, defaultValue: false,
                     parameterFlags: FxParameterFlags(kFxParameterFlag_HIDDEN | kFxParameterFlag_NOT_ANIMATABLE | kFxParameterFlag_DONT_SAVE)),
-              api.addToggleButton(withName: "Show frames", parameterID: 104, defaultValue: false,
-            parameterFlags: FxParameterFlags(kFxParameterFlag_DEFAULT)) else { throw invalid }
+              api.addToggleButton(withName: "Show frames", parameterID: 104, defaultValue: showFramesByDefault,
+                    parameterFlags: FxParameterFlags(kFxParameterFlag_DEFAULT)) else { throw invalid }
     }
 
     func properties(_ properties: AutoreleasingUnsafeMutablePointer<NSDictionary>?) throws {

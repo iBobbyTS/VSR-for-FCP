@@ -60,13 +60,14 @@ final class Restorer {
         }
         let features = try MLDictionaryFeatureProvider(dictionary: ["frames": x])
         guard let y = try model.prediction(from: features).featureValue(for: "restored")?.multiArrayValue,
-              y.dataType == .float16, y.shape == [3,3,120,640] else { throw Failure.modelOutput }
+              y.dataType == .float16, y.shape == [1,3,120,640] else { throw Failure.modelOutput }
         try y.withUnsafeBytes { raw in
             let src = raw.bindMemory(to: Float16.self)
             let s = y.strides.map(\.intValue)
             for i in 0..<n {
                 for c in 0..<3 {
-                    let v = Float(src[s[0] + c*s[1] + (i/width)*s[2] + (i%width)*s[3]])
+                    // The model already selected the center frame. Its only output is at index 0.
+                    let v = Float(src[c*s[1] + (i/width)*s[2] + (i%width)*s[3]])
                     guard v.isFinite else { throw Failure.modelOutput }
                     bytes[i*4+c] = UInt8(clamping: Int((v+1)*127.5))
                 }

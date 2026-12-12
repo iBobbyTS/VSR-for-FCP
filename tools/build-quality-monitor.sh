@@ -33,6 +33,9 @@ info.update(CFBundleDisplayName=name, CFBundleIdentifier=identifier+'.effect', C
 
 source = Path('Plugin/VSR Temporal (Debug).moef').read_text()
 effect = ET.fromstring(source).find('.//filter')
+# The monitor starts with its RENDER label visible. Preserve Motion's XML formatting.
+preview, = (line for line in source.splitlines() if '<parameter name="Show frames" id="104"' in line)
+source = source.replace(preview, preview.replace('default="1" value="1"', 'default="0" value="0"'))
 Path('outputs', name+'.moef').write_text(source.replace(effect.get('pluginUUID'), uuid)
                                               .replace(effect.get('pluginName'), name))
 PY

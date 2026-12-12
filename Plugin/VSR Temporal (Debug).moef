@@ -264,7 +264,7 @@
 				<parameter name="Right" id="101" flags="12901679120" default="0.9" value="0.9"/>
 				<parameter name="Bottom" id="102" flags="12901679120" default="0.04" value="0.04"/>
 				<parameter name="Top" id="103" flags="12901679120" default="0.18" value="0.18"/>
-				<parameter name="Show frames" id="104" flags="12901679120" default="0" value="0"/>
+				<parameter name="Show frames" id="104" flags="12901679120" default="1" value="1"/>
 				<parameter name="混合" id="10001" flags="12901679104" default="1" value="1"/>
 				<parameter name="翻转" id="10002" flags="12905938976" default="0" value="0"/>
 				<parameter name="输入点" id="10003" flags="12905938976" default="1" value="1"/>
