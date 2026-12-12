@@ -33,6 +33,21 @@ enum SelectionTests {
                 }
             }
         }
+        precondition(Selection.defaults(0) == [0.1,0.9,0.04,0.18])
+        let ids = (0..<Selection.limit).flatMap { slot in (0..<4).map { Selection.parameter(slot, $0) } }
+        precondition(Array(ids.prefix(4)) == [100,101,102,103])
+        precondition(Set(ids).count == 4*Selection.limit && Set(ids).isDisjoint(with: [104,105,107,108]))
+        let boxes = (0..<Selection.limit).map { slot in
+            Selection(Selection.defaults(slot)).corners.map { CGPoint(x:$0.x*1600, y:$0.y*900) }
+        }
+        for (slot, points) in boxes.enumerated() {
+            let p = CGPoint(x:800, y:(points[0].y+points[2].y)/2)
+            precondition(Selection.target(p, boxes:boxes) == .init(slot:slot, part:.body))
+            precondition(Selection.target(p, boxes:Array(boxes.prefix(slot))) == .none)
+        }
+        let inner = boxes[1], outer = [CGPoint.zero,CGPoint(x:1600,y:0),CGPoint(x:1600,y:900),CGPoint(x:0,y:900)]
+        precondition(Selection.target(inner[0], boxes:[inner,outer]) == .init(slot:0, part:.bottomLeft))
+        precondition(Selection.target(inner[0], boxes:[inner,inner]) == .init(slot:1, part:.bottomLeft))
         let padded = pictureInTile(image:CGRect(x:-1320,y:-480,width:3840,height:2160),
                                    tile:CGRect(x:-1321,y:-483,width:3842,height:2165))
         precondition(padded == CGRect(x:1,y:2,width:3840,height:2160))

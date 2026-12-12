@@ -7,7 +7,7 @@ final class VSRSelectionControl: NSObject, FxOnScreenControl_v4 {
     private struct Drag {
         let start: CGPoint
         let selection: Selection
-        let part: Selection.Part
+        let target: Selection.Target
     }
 
     private let manager: PROAPIAccessing
@@ -15,7 +15,7 @@ final class VSRSelectionControl: NSObject, FxOnScreenControl_v4 {
     private let library: MTLLibrary
     private let lock = NSLock()
     private var pipelines: [MTLPixelFormat: MTLRenderPipelineState] = [:]
-    private var hover = Selection.Part.none
+    private var hover = Selection.Target.none
     private var drag: Drag?
     private let log = Logger(subsystem: "local.vsr.temporal", category: "selection")
 
@@ -46,15 +46,12 @@ final class VSRSelectionControl: NSObject, FxOnScreenControl_v4 {
         return x.isFinite && y.isFinite ? CGPoint(x:x,y:y) : nil
     }
 
-    private func geometry(_ time: CMTime) -> (Selection, [CGPoint])? {
-        guard let api = manager.api(for: FxParameterRetrievalAPI_v6.self) as? FxParameterRetrievalAPI_v6 else { return nil }
-        var values = [Double](repeating: 0, count: 4)
-        for i in values.indices {
-            guard api.getFloatValue(&values[i], fromParameter: UInt32(100+i), at: time) else { return nil }
+    private func geometry(_ time: CMTime) -> (selections: [Selection], boxes: [[CGPoint]])? {
+        guard let selections = Selection.read(manager, at: time) else { return nil }
+        let boxes = selections.map { selection in
+            selection.corners.compactMap { convert($0, toCanvas: true) }
         }
-        let selection = Selection(values)
-        let points = selection.corners.compactMap { convert($0, toCanvas: true) }
-        return points.count == 4 ? (selection,points) : nil
+        return boxes.allSatisfy { $0.count == 4 } ? (selections, boxes) : nil
     }
 
     private func pipeline(_ format: MTLPixelFormat) throws -> MTLRenderPipelineState {
@@ -63,7 +60,11 @@ final class VSRSelectionControl: NSObject, FxOnScreenControl_v4 {
             let descriptor = MTLRenderPipelineDescriptor()
             descriptor.vertexFunction = library.makeFunction(name: "canvasTriangle")
             descriptor.fragmentFunction = library.makeFunction(name: "selectionOverlay")
-            descriptor.colorAttachments[0].pixelFormat = format
+            let color = descriptor.colorAttachments[0]!
+            color.pixelFormat = format
+            color.isBlendingEnabled = true
+            color.destinationRGBBlendFactor = .oneMinusSourceAlpha
+            color.destinationAlphaBlendFactor = .oneMinusSourceAlpha
             let pipeline = try queue.device.makeRenderPipelineState(descriptor: descriptor)
             pipelines[format] = pipeline
             return pipeline
@@ -84,33 +85,35 @@ final class VSRSelectionControl: NSObject, FxOnScreenControl_v4 {
             command.commit()
             command.waitUntilCompleted()
         }
-        guard let (_, corners) = geometry(time) else { return }
+        guard let (_, boxes) = geometry(time) else { return }
         do { encoder.setRenderPipelineState(try pipeline(output.pixelFormat)) }
         catch { log.error("Overlay pipeline failed: \(error)"); return }
-        let points = corners.map { SIMD2<Float>(Float($0.x),Float($0.y)) }
-        var active = lock.withLock { Int32((drag?.part ?? hover).rawValue) }
-        points.withUnsafeBytes { encoder.setFragmentBytes($0.baseAddress!, length: $0.count, index: 0) }
-        encoder.setFragmentBytes(&active, length: 4, index: 1)
-        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        let target = lock.withLock { drag?.target ?? hover }
+        for (slot, corners) in boxes.enumerated() {
+            let points = corners.map { SIMD2<Float>(Float($0.x),Float($0.y)) }
+            var active = slot == target.slot ? Int32(target.part.rawValue) : 0
+            points.withUnsafeBytes { encoder.setFragmentBytes($0.baseAddress!, length: $0.count, index: 0) }
+            encoder.setFragmentBytes(&active, length: 4, index: 1)
+            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        }
     }
 
-    private func hit(_ point: CGPoint, _ time: CMTime) -> Selection.Part {
-        guard let (_, corners) = geometry(time) else { return .none }
-        return Selection.hit(point, corners: corners)
+    private func hit(_ point: CGPoint, _ time: CMTime) -> Selection.Target {
+        guard let geometry = geometry(time) else { return .none }
+        return Selection.target(point, boxes: geometry.boxes)
     }
 
     func hitTestOSC(atMousePositionX x: Double, mousePositionY y: Double, activePart: UnsafeMutablePointer<Int>?, at time: CMTime) {
-        activePart?.pointee = hit(CGPoint(x:x,y:y), time).rawValue
+        activePart?.pointee = hit(CGPoint(x:x,y:y), time).id
     }
 
     func mouseDown(atPositionX x: Double, positionY y: Double, activePart: Int, modifiers: FxModifierKeys, forceUpdate: UnsafeMutablePointer<ObjCBool>?, at time: CMTime) {
         let p = CGPoint(x:x,y:y)
         lock.withLock { drag = nil }
-        guard let (selection, corners) = geometry(time), let start = convert(p, toCanvas: false) else { return }
-        let part = Selection.hit(p, corners: corners)
-        guard part != .none else { return }
-        lock.withLock { drag = Drag(start: start, selection: selection, part: part) }
-        log.info("Selection drag part=\(part.rawValue)")
+        guard let geometry = geometry(time), let start = convert(p, toCanvas: false) else { return }
+        let target = Selection.target(p, boxes: geometry.boxes)
+        guard target != .none else { return }
+        lock.withLock { drag = Drag(start: start, selection: geometry.selections[target.slot], target: target) }
         forceUpdate?.pointee = true
     }
 
@@ -118,10 +121,11 @@ final class VSRSelectionControl: NSObject, FxOnScreenControl_v4 {
         guard let state = lock.withLock({ drag }),
               let end = convert(CGPoint(x:x,y:y), toCanvas: false),
               let api = manager.api(for: FxParameterSettingAPI_v5.self) as? FxParameterSettingAPI_v5,
-              let current = geometry(time)?.0 else { return }
-        let selection = state.selection.moved(state.part, from: state.start, to: end)
+              let boxes = Selection.read(manager, at: time), boxes.indices.contains(state.target.slot) else { return }
+        let current = boxes[state.target.slot]
+        let selection = state.selection.moved(state.target.part, from: state.start, to: end)
         for i in selection.values.indices where selection.values[i] != current.values[i] {
-            api.setFloatValue(selection.values[i], toParameter: UInt32(100+i), at: time)
+            api.setFloatValue(selection.values[i], toParameter: Selection.parameter(state.target.slot, i), at: time)
         }
         forceUpdate?.pointee = true
     }
@@ -132,10 +136,10 @@ final class VSRSelectionControl: NSObject, FxOnScreenControl_v4 {
     }
 
     func mouseMoved(atPositionX x: Double, positionY y: Double, activePart: Int, modifiers: FxModifierKeys, forceUpdate: UnsafeMutablePointer<ObjCBool>?, at time: CMTime) {
-        let part = hit(CGPoint(x:x,y:y),time)
-        let changed = lock.withLock { let old = hover; hover = part; return old != part }
+        let target = hit(CGPoint(x:x,y:y),time)
+        let changed = lock.withLock { let old = hover; hover = target; return old != target }
         forceUpdate?.pointee = ObjCBool(changed)
-        switch part {
+        switch target.part {
         case .none: osc?.setCursor(.arrow)
         case .body: osc?.setCursor(.openHand)
         case .left, .right: osc?.setCursor(.resizeLeftRight)

@@ -32,6 +32,7 @@ info.update(CFBundleDisplayName=name, CFBundleIdentifier=identifier+'.effect', C
 (xpc/'Info.plist').write_bytes(plistlib.dumps(info))
 
 source = Path('Plugin/VSR Temporal (Debug).moef').read_text()
+source = ''.join(line for line in source.splitlines(keepends=True) if 'name="Mask Count"' not in line)
 effect = ET.fromstring(source).find('.//filter')
 # The monitor starts with its RENDER label visible. Preserve Motion's XML formatting.
 preview, = (line for line in source.splitlines() if '<parameter name="Show frames" id="104"' in line)

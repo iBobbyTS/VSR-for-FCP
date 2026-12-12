@@ -64,16 +64,18 @@ final class VSRTemporalEffect: NSObject, FxTileableEffect {
 
     private let lock = NSLock()
     private var restorer: Restorer?
-    private let controls: [(String, Double)] = [
-        ("Left", 0.1), ("Right", 0.9), ("Bottom", 0.04), ("Top", 0.18)
-    ]
     func addParameters() throws {
         guard let api = manager.api(for: FxParameterCreationAPI_v5.self) as? FxParameterCreationAPI_v5 else { throw invalid }
-        for (i, control) in controls.enumerated() {
-            guard api.addFloatSlider(withName: control.0, parameterID: UInt32(100+i), defaultValue: control.1,
-                parameterMin: 0, parameterMax: 1, sliderMin: 0, sliderMax: 1, delta: 0.001,
-                parameterFlags: FxParameterFlags(kFxParameterFlag_DEFAULT)) else { throw invalid }
+        func addMask(_ slot: Int) throws {
+            let flags = FxParameterFlags(slot == 0 ? kFxParameterFlag_DEFAULT : kFxParameterFlag_HIDDEN)
+            for (edge, name) in ["Left", "Right", "Bottom", "Top"].enumerated() {
+                let label = slot == 0 ? name : "Mask \(slot+1) \(name)"
+                guard api.addFloatSlider(withName: label, parameterID: Selection.parameter(slot, edge),
+                    defaultValue: Selection.defaults(slot)[edge], parameterMin: 0, parameterMax: 1,
+                    sliderMin: 0, sliderMax: 1, delta: 0.001, parameterFlags: flags) else { throw invalid }
+            }
         }
+        try addMask(0)
         #if QUALITY_MONITOR
         let showFramesByDefault = false // Keep the diagnostic label visible.
         #else
@@ -85,6 +87,13 @@ final class VSRTemporalEffect: NSObject, FxTileableEffect {
                     parameterFlags: FxParameterFlags(kFxParameterFlag_HIDDEN | kFxParameterFlag_NOT_ANIMATABLE | kFxParameterFlag_DONT_SAVE)),
               api.addToggleButton(withName: "Show frames", parameterID: 104, defaultValue: showFramesByDefault,
                     parameterFlags: FxParameterFlags(kFxParameterFlag_DEFAULT)) else { throw invalid }
+        #if !QUALITY_MONITOR
+        let limit = Int32(Selection.limit)
+        guard api.addIntSlider(withName: "Mask Count", parameterID: Selection.countID, defaultValue: 1,
+            parameterMin: 1, parameterMax: limit, sliderMin: 1, sliderMax: limit, delta: 1,
+            parameterFlags: FxParameterFlags(kFxParameterFlag_NOT_ANIMATABLE)) else { throw invalid }
+        for slot in 1..<Selection.limit { try addMask(slot) }
+        #endif
     }
 
     func properties(_ properties: AutoreleasingUnsafeMutablePointer<NSDictionary>?) throws {
@@ -99,10 +108,8 @@ final class VSRTemporalEffect: NSObject, FxTileableEffect {
 
     func pluginState(_ state: AutoreleasingUnsafeMutablePointer<NSData>?, at time: CMTime, quality: UInt) throws {
         guard let api = manager.api(for: FxParameterRetrievalAPI_v6.self) as? FxParameterRetrievalAPI_v6 else { throw invalid }
-        var values = controls.map { $0.1 }
-        for i in values.indices {
-            guard api.getFloatValue(&values[i], fromParameter: UInt32(100+i), at: time) else { throw invalid }
-        }
+        guard let selections = Selection.read(manager, at: time) else { throw invalid }
+        var values = selections.flatMap { $0.values }
         var showFrames = ObjCBool(false)
         guard api.getBoolValue(&showFrames, fromParameter: 104, at: time) else { throw invalid }
         live.withLock { $0 = true }
@@ -122,7 +129,10 @@ final class VSRTemporalEffect: NSObject, FxTileableEffect {
     }
 
     private func framePlan(_ state: Data?) throws -> FramePlan {
-        guard let state, state.count == MemoryLayout<CMTime>.size + 5*8 else { throw invalid }
+        guard let state else { throw invalid }
+        // Preserve the single-mask layout: CMTime, four doubles per mask, mode.
+        let bytes = state.count - MemoryLayout<CMTime>.size - 8
+        guard bytes.isMultiple(of: 32), (1...Selection.limit).contains(bytes/32) else { throw invalid }
         let flag = state.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: state.count-8, as: Double.self) }
         guard let raw = UInt8(exactly: flag), let mode = FramePlan.Mode(rawValue: raw) else { throw invalid }
         return FramePlan(mode: mode)
@@ -153,7 +163,11 @@ final class VSRTemporalEffect: NSObject, FxTileableEffect {
         let plan = try framePlan(pluginState)
         guard sourceImages.count == plan.inputCount, let output = destination.metalTexture(for: queue.device),
               let buffer = queue.makeCommandBuffer(), let pluginState else { throw invalid }
-        let v = (0..<4).map { i in pluginState.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: MemoryLayout<CMTime>.size + 8*i, as: Double.self) } }
+        let selections = pluginState.withUnsafeBytes { bytes in
+            stride(from: MemoryLayout<CMTime>.size, to: bytes.count-8, by: 32).map { offset in
+                Selection((0..<4).map { bytes.loadUnaligned(fromByteOffset: offset + 8*$0, as: Double.self) })
+            }
+        }
         if plan.mode == .globalBypass || plan.diagnostic {
             let source = sourceImages[0]
             let frame = destination.picture
@@ -164,7 +178,9 @@ final class VSRTemporalEffect: NSObject, FxTileableEffect {
             let topDown = destination.imageOrigin == UInt(kFxImageOrigin_TOP_LEFT)
             let result: CIImage
             if plan.mode == .globalBypass {
-                result = try DisabledPreview.apply(to: aligned, selection: Selection(v).rect(in: frame), topDown: topDown)
+                result = try selections.reduce(aligned) { image, selection in
+                    try DisabledPreview.apply(to: image, selection: selection.rect(in: frame), topDown: topDown)
+                }
             } else {
                 #if QUALITY_MONITOR
                 guard let panel = QualityLabel.panel else { throw invalid }
@@ -198,8 +214,8 @@ final class VSRTemporalEffect: NSObject, FxTileableEffect {
                 return image.cropped(to: picture)
                     .transformed(by: .init(translationX: -picture.minX, y: -picture.minY))
             }
-            let rect = Selection(v).rect(in: images[1].extent)
-            let result = try engine.repair(images, region: rect)
+            let regions = selections.map { $0.rect(in: images[1].extent) }
+            let result = try engine.repair(images, regions: regions)
                 .transformed(by: .init(translationX: frame.minX, y: frame.minY)).clampedToExtent()
             let bounds = CGRect(x: 0, y: 0, width: output.width, height: output.height)
             engine.context.render(result, to: output, commandBuffer: buffer, bounds: bounds, colorSpace: CGColorSpaceCreateDeviceRGB())

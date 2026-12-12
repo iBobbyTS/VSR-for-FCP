@@ -17,27 +17,49 @@ final class Restorer {
     }
 
     func repair(_ images: [CIImage], region: CGRect) throws -> CIImage {
+        try repair(images, regions: [region])
+    }
+
+    // The model consumes a full-width strip. Share one prediction for identical
+    // input strips, but composite only the requested rectangles, never their gaps.
+    static func strips(_ regions: [CGRect], in bounds: CGRect) -> [(strip: CGRect, masks: [CGRect])] {
+        let height = min(bounds.height, max(1, floor(bounds.width * 3 / 16)))
+        var jobs: [(strip: CGRect, masks: [CGRect])] = []
+        for region in regions where !region.isEmpty {
+            let mask = bounds.intersection(region.integral)
+            guard !mask.isEmpty else { continue }
+            var y = mask.minY
+            while y < mask.maxY {
+                let slice = CGRect(x: mask.minX, y: y, width: mask.width, height: min(height, mask.maxY-y))
+                let base = max(0, min(bounds.height-height, floor(slice.midY-height/2)))
+                let strip = CGRect(x: 0, y: base, width: bounds.width, height: height)
+                if let index = jobs.firstIndex(where: { $0.strip == strip }) {
+                    jobs[index].masks.append(slice)
+                } else {
+                    jobs.append((strip, [slice]))
+                }
+                y = slice.maxY
+            }
+        }
+        return jobs
+    }
+
+    func repair(_ images: [CIImage], regions: [CGRect]) throws -> CIImage {
         guard images.count == 3 else { throw Failure.invalidInput }
         let bounds = images[1].extent
-        guard !region.isEmpty else { return images[1] }
-        let mask = bounds.intersection(region.integral)
-        if mask.isEmpty { return images[1] }
-        let stripHeight = min(bounds.height, max(1, floor(bounds.width * 3 / 16)))
         var result = images[1]
-        var y = mask.minY
-        while y < mask.maxY {
-            let slice = CGRect(x: mask.minX, y: y, width: mask.width, height: min(stripHeight, mask.maxY-y))
-            let patch = try repairStrip(images, mask: slice, stripHeight: stripHeight)
-            result = patch.composited(over: result)
-            y = slice.maxY
+        for job in Self.strips(regions, in: bounds) {
+            let patch = try repairStrip(images, strip: job.strip)
+            for mask in job.masks {
+                result = patch.cropped(to: mask).composited(over: result)
+            }
         }
         return result.cropped(to: bounds)
     }
 
-    private func repairStrip(_ images: [CIImage], mask: CGRect, stripHeight: CGFloat) throws -> CIImage {
+    private func repairStrip(_ images: [CIImage], strip: CGRect) throws -> CIImage {
         let bounds = images[1].extent
-        let base = max(0, min(bounds.height-stripHeight, floor(mask.midY-stripHeight/2)))
-        let strip = CGRect(x: 0, y: base, width: bounds.width, height: stripHeight)
+        let base = strip.minY
         let n = width*height
         let x = try MLMultiArray(shape: [1,3,3,120,640], dataType: .float16)
         let size = CGRect(x: 0, y: 0, width: width, height: height)
@@ -76,7 +98,7 @@ final class Restorer {
         }
         let patch = CIImage(bitmapData: Data(bytes), bytesPerRow: width*4, size: size.size, format: .RGBA8, colorSpace: nil)
             .clampedToExtent().transformed(by: .init(scaleX: 1/sx, y: 1/sy))
-            .transformed(by: .init(translationX: 0, y: base)).cropped(to: mask)
+            .transformed(by: .init(translationX: 0, y: base)).cropped(to: strip)
         return patch
     }
 }

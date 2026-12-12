@@ -31,6 +31,22 @@ import Metal
             changes += 1
         }
         precondition(changes > 0)
+        // Same strip, separated masks and a third on a different strip.
+        let masks = [CGRect(x:40,y:0,width:140,height:120), CGRect(x:360,y:0,width:240,height:120),
+                     CGRect(x:100,y:260,width:400,height:80)]
+        let jobs = Restorer.strips(masks, in: images[1].extent)
+        precondition(jobs.count == 2 && jobs[0].masks.count == 2)
+        let multiple = try engine.repair(images, regions: masks)
+        var multi = [UInt8](repeating: 0, count: n)
+        engine.context.render(multiple, toBitmap: &multi, rowBytes: w*4, bounds: images[1].extent, format: .RGBA8, colorSpace: nil)
+        var touched = Set<Int>()
+        for i in 0..<n where multi[i] != bytes[n+i] {
+            let point = CGPoint(x:i/4%w, y:h-1-i/4/w)
+            guard let slot = masks.firstIndex(where: { $0.contains(point) }) else { fatalError("Outside masks") }
+            if slot < 2 { precondition(multi[i] == result[i]) }
+            touched.insert(slot)
+        }
+        precondition(touched == [0,1,2])
         // Cross the model strip boundary and ensure both ends of a tall selection render.
         let tall = try engine.repair(images, region: CGRect(x: 120, y: 40, width: 300, height: 180))
         var extended = [UInt8](repeating: 0, count: n)

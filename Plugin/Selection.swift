@@ -83,3 +83,39 @@ struct Selection {
 func pictureInTile(image: CGRect, tile: CGRect) -> CGRect {
     CGRect(x: image.minX-tile.minX, y: tile.maxY-image.maxY, width: image.width, height: image.height)
 }
+
+extension Selection {
+    static let countID: UInt32 = 108
+    static let limit = 8
+
+    // Slot zero retains the original published IDs and animation channels.
+    static func parameter(_ slot: Int, _ edge: Int) -> UInt32 {
+        UInt32((slot == 0 ? 100 : 200 + (slot-1)*4) + edge)
+    }
+
+    static func defaults(_ slot: Int) -> [Double] {
+        if slot == 0 { return [0.1, 0.9, 0.04, 0.18] }
+        let bottom = Double(22 + (slot-1)*11)/100
+        return [0.25, 0.75, bottom, bottom + 0.08]
+    }
+
+    struct Target: Equatable {
+        let slot: Int
+        let part: Part
+        static let none = Target(slot: 0, part: .none)
+        var id: Int { slot * 10 + part.rawValue }
+    }
+
+    static func target(_ point: CGPoint, boxes: [[CGPoint]]) -> Target {
+        // Handles take priority over edges and interiors. Later boxes win ties.
+        var best = Target.none
+        for slot in boxes.indices.reversed() {
+            let part = hit(point, corners: boxes[slot])
+            if part == .none { continue }
+            let candidate = Target(slot: slot, part: part)
+            if part.rawValue <= 4 { return candidate }
+            if best == .none || best.part == .body && part != .body { best = candidate }
+        }
+        return best
+    }
+}
