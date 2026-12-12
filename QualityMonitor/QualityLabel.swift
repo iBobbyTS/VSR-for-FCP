@@ -27,17 +27,19 @@ final class PlayheadGate {
 }
 
 enum QualityLabel {
-    static let panel: CIImage? = {
+    static let panel = label("RENDER", color: NSColor(srgbRed: 0.32, green: 0.86, blue: 1, alpha: 1))
+
+    private static func label(_ title: String, color: NSColor) -> CIImage? {
         let generator = CIFilter.attributedTextImageGenerator()
-        generator.text = NSAttributedString(string: "RENDER", attributes: [
+        generator.text = NSAttributedString(string: title, attributes: [
             .font: NSFont.systemFont(ofSize: 300, weight: .black),
-            .foregroundColor: NSColor(srgbRed: 0.32, green: 0.86, blue: 1, alpha: 1)
+            .foregroundColor: color
         ])
         guard let text = generator.outputImage else { return nil }
         let box = text.extent.insetBy(dx: -70, dy: -15)
         let background = CIImage(color: CIColor(red: 0, green: 0, blue: 0, alpha: 0.82)).cropped(to: box)
         return text.composited(over: background)
-    }()
+    }
 
     static func overlay(_ panel: CIImage, in frame: CGRect, topDown: Bool) -> CIImage {
         let upright = topDown ? panel.oriented(.downMirrored) : panel

@@ -3,15 +3,36 @@ import Metal
 
 /// FxPlug uses the first requested image for the effect's bounds. STTN uses chronological order.
 struct FramePlan {
-    let showFrames: Bool
-    var inputCount: Int { showFrames ? 1 : 3 }
+    enum Mode: UInt8 {
+        case render, localBypass, globalBypass
+
+        init(global: Bool, local: Bool) {
+            self = global ? .globalBypass : (local ? .localBypass : .render)
+        }
+    }
+    let mode: Mode
+    var showFrames: Bool { mode == .localBypass }
+    var diagnostic: Bool {
+        #if QUALITY_MONITOR
+        return mode == .render
+        #else
+        return false
+        #endif
+    }
+
+    init(mode: Mode) { self.mode = mode }
+
+    init(showFrames: Bool, disabled: Bool = false) {
+        mode = Mode(global: disabled, local: showFrames)
+    }
+    var inputCount: Int { mode == .render && !diagnostic ? 3 : 1 }
 
     func requests(at time: CMTime, step: CMTime) -> [CMTime] {
-        showFrames ? [time] : [time, time - step, time + step]
+        inputCount == 1 ? [time] : [time, time - step, time + step]
     }
 
     func modelInputs<T>(_ inputs: [T]) -> [T] {
-        precondition(!showFrames && inputs.count == inputCount)
+        precondition(inputCount == 3 && inputs.count == inputCount)
         return [inputs[1], inputs[0], inputs[2]]
     }
 

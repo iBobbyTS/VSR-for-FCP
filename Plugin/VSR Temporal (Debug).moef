@@ -163,6 +163,7 @@
 	</sceneSettings>
 	<publishSettings>
 		<version>2</version>
+		<target object="10015" channel="./105" name="Toggle Global Bypass"/>
 		<target object="10015" channel="./100" name="Left"/>
 		<target object="10015" channel="./101" name="Right"/>
 		<target object="10015" channel="./102" name="Bottom"/>

@@ -12,8 +12,15 @@ private extension FxImageTile {
     }
 }
 
+#if QUALITY_MONITOR
+@objc(VSRQualityMonitor)
+#else
 @objc(VSRTemporalEffect)
+#endif
 final class VSRTemporalEffect: NSObject, FxTileableEffect {
+    private var global: GlobalBypass!
+    private let live = OSAllocatedUnfairLock(initialState: false)
+    private let previewContext: CIContext
     private let manager: PROAPIAccessing
     private let queue: MTLCommandQueue
     private let log = Logger(subsystem: "local.vsr.temporal", category: "frames")
@@ -24,6 +31,35 @@ final class VSRTemporalEffect: NSObject, FxTileableEffect {
         guard let queue = MTLCreateSystemDefaultDevice()?.makeCommandQueue() else { return nil }
         self.queue = queue
         manager = apiManager
+        previewContext = CIContext(mtlCommandQueue: queue, options: [.workingColorSpace: NSNull(), .cacheIntermediates: false])
+        super.init()
+        // Keep diagnostic commands isolated from real exports.
+        let channel = "user.uid.\(getuid()).\(Bundle.main.bundleIdentifier ?? "local.vsr.debug").bypass"
+        global = GlobalBypass(name: channel) { [weak self] in self?.refresh() }
+    }
+
+    func pluginInstanceAddedToDocument() { live.withLock { $0 = true } }
+
+    @objc private func toggleGlobalBypass() {
+        if !global.toggle() { log.error("Global bypass command failed") }
+    }
+
+    // Ask each live document instance to invalidate its own result. Host acceptance
+    // of a parameter write alone cannot prove that existing renders were discarded.
+    private func refresh() {
+        guard live.withLock({ $0 }) else { return }
+        guard let action = manager.api(for: FxCustomParameterActionAPI_v4.self) as? FxCustomParameterActionAPI_v4
+        else { log.notice("No action API"); return }
+        action.startAction(self)
+        defer { action.endAction(self) }
+        guard let get = manager.api(for: FxParameterRetrievalAPI_v6.self) as? FxParameterRetrievalAPI_v6,
+              let set = manager.api(for: FxParameterSettingAPI_v5.self) as? FxParameterSettingAPI_v5
+        else { log.notice("No document refresh API"); return }
+        var old = ObjCBool(false)
+        let time = action.currentTime()
+        let ok = time.isNumeric && get.getBoolValue(&old, fromParameter: 107, at: time) &&
+            set.setBoolValue(!old.boolValue, toParameter: 107, at: time)
+        log.notice("Global bypass=\(self.global.enabled) refresh=\(ok)")
     }
 
     private let lock = NSLock()
@@ -38,7 +74,11 @@ final class VSRTemporalEffect: NSObject, FxTileableEffect {
                 parameterMin: 0, parameterMax: 1, sliderMin: 0, sliderMax: 1, delta: 0.001,
                 parameterFlags: FxParameterFlags(kFxParameterFlag_DEFAULT)) else { throw invalid }
         }
-        guard api.addToggleButton(withName: "Show frames", parameterID: 104, defaultValue: false,
+        guard api.addPushButton(withName: "Toggle Global Bypass", parameterID: 105,
+                    selector: #selector(toggleGlobalBypass), parameterFlags: FxParameterFlags(kFxParameterFlag_DEFAULT)),
+              api.addToggleButton(withName: "Refresh", parameterID: 107, defaultValue: false,
+                    parameterFlags: FxParameterFlags(kFxParameterFlag_HIDDEN | kFxParameterFlag_NOT_ANIMATABLE | kFxParameterFlag_DONT_SAVE)),
+              api.addToggleButton(withName: "Show frames", parameterID: 104, defaultValue: false,
             parameterFlags: FxParameterFlags(kFxParameterFlag_DEFAULT)) else { throw invalid }
     }
 
@@ -60,13 +100,17 @@ final class VSRTemporalEffect: NSObject, FxTileableEffect {
         }
         var showFrames = ObjCBool(false)
         guard api.getBoolValue(&showFrames, fromParameter: 104, at: time) else { throw invalid }
+        live.withLock { $0 = true }
+        let mode = FramePlan.Mode(global: global.enabled, local: showFrames.boolValue)
         var step = CMTime.zero
-        if !showFrames.boolValue {
+        #if !QUALITY_MONITOR
+        if mode == .render {
             guard let timing = manager.api(for: FxTimingAPI_v4.self) as? FxTimingAPI_v4 else { throw invalid }
             timing.frameDuration(&step)
             guard step.isNumeric, step > .zero else { throw invalid }
         }
-        values.append(showFrames.boolValue ? 1 : 0)
+        #endif
+        values.append(Double(mode.rawValue))
         var data = Data(bytes: &step, count: MemoryLayout<CMTime>.size)
         values.withUnsafeBytes { data.append(contentsOf: $0) }
         state?.pointee = data as NSData
@@ -75,7 +119,8 @@ final class VSRTemporalEffect: NSObject, FxTileableEffect {
     private func framePlan(_ state: Data?) throws -> FramePlan {
         guard let state, state.count == MemoryLayout<CMTime>.size + 5*8 else { throw invalid }
         let flag = state.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: state.count-8, as: Double.self) }
-        return FramePlan(showFrames: flag >= 0.5)
+        guard let raw = UInt8(exactly: flag), let mode = FramePlan.Mode(rawValue: raw) else { throw invalid }
+        return FramePlan(mode: mode)
     }
 
     func scheduleInputs(_ requests: AutoreleasingUnsafeMutablePointer<NSArray?>?, withPluginState state: Data?, at time: CMTime) throws {
@@ -103,12 +148,34 @@ final class VSRTemporalEffect: NSObject, FxTileableEffect {
         let plan = try framePlan(pluginState)
         guard sourceImages.count == plan.inputCount, let output = destination.metalTexture(for: queue.device),
               let buffer = queue.makeCommandBuffer(), let pluginState else { throw invalid }
-        if plan.showFrames {
+        let v = (0..<4).map { i in pluginState.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: MemoryLayout<CMTime>.size + 8*i, as: Double.self) } }
+        if plan.mode == .globalBypass || plan.diagnostic {
+            let source = sourceImages[0]
+            let frame = destination.picture
+            guard let texture = source.metalTexture(for: queue.device), source.picture.size == frame.size,
+                  let image = CIImage(mtlTexture: texture, options: [.colorSpace: NSNull()]) else { throw invalid }
+            let aligned = image.cropped(to: source.picture).transformed(by:
+                .init(translationX: frame.minX-source.picture.minX, y: frame.minY-source.picture.minY))
+            let topDown = destination.imageOrigin == UInt(kFxImageOrigin_TOP_LEFT)
+            let result: CIImage
+            if plan.mode == .globalBypass {
+                result = try DisabledPreview.apply(to: aligned, selection: Selection(v).rect(in: frame), topDown: topDown)
+            } else {
+                #if QUALITY_MONITOR
+                guard let panel = QualityLabel.panel else { throw invalid }
+                result = QualityLabel.overlay(panel, in: frame, topDown: topDown).composited(over: aligned)
+                #else
+                throw invalid
+                #endif
+            }
+            let bounds = CGRect(x: 0, y: 0, width: output.width, height: output.height)
+            previewContext.render(result.clampedToExtent(), to: output, commandBuffer: buffer,
+                                  bounds: bounds, colorSpace: CGColorSpaceCreateDeviceRGB())
+        } else if plan.showFrames {
             guard let input = sourceImages[0].metalTexture(for: queue.device),
                   FramePlan.copyCurrent(input, to: output, command: buffer) else { throw invalid }
             log.debug("Full-frame preview render=\(time.seconds) input=\(sourceImages[0].mediaTime.seconds)")
         } else {
-            let v = (0..<4).map { i in pluginState.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: MemoryLayout<CMTime>.size + 8*i, as: Double.self) } }
             lock.lock()
             defer { lock.unlock() }
             if restorer == nil {
