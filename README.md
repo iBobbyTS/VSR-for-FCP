@@ -29,4 +29,6 @@
 | [YaoFANGUK/video-subtitle-remover @ 66241f6](https://github.com/YaoFANGUK/video-subtitle-remover/tree/66241f64c1be5ea6673bb33d10862324258e97ad) | STTN_AUTO 生成器、权重与回归样片。构建时单独检出。 |
 | [iBobbyTS/AnyUpright](https://github.com/iBobbyTS/AnyUpright) | FxPlug 工程、Motion 模板发布和查看器交互参考。构建无需检出。 |
 
-本项目原创代码与文档采用 [MIT 许可证](LICENSE)。上游 VSR 仓库采用 [Apache License 2.0](https://github.com/YaoFANGUK/video-subtitle-remover/blob/66241f64c1be5ea6673bb33d10862324258e97ad/LICENSE)。本仓库不随源码提供模型权重、样片或 Apple SDK。分发包含转换后模型的应用前，需另行核实权重和第三方组件的再分发条件。
+本项目采用混合许可：独立的 FxPlug 插件封装采用 [MITNC-1.0](LICENSE)；STTN_AUTO 的移植、推理与模型转换等上游衍生部分继续采用 [Apache License 2.0](LICENSES/Apache-2.0.txt)；其余原创代码与文档采用 [MIT License](LICENSES/MIT-iBobbyTS.txt)。具体范围见[第三方声明](THIRD_PARTY_NOTICES.md)。
+
+本仓库不随源码提供模型权重、样片或 Apple SDK。分发包含转换后模型的应用前，需另行核实权重和第三方组件的再分发条件。
